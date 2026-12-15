@@ -46,7 +46,8 @@ claude-header{grid-area:bar;display:flex;align-items:center;gap:8px;padding:8px 
 .tab[aria-current="true"]{color:var(--ink);background:var(--raised);border-color:var(--line);font-weight:600}
 .tab.add{border-style:dashed;border-color:var(--line)}
 .bar-tools{display:flex;align-items:center;gap:8px;flex:none}
-.sync{font-size:12px;color:var(--muted);white-space:nowrap}
+.sync{flex:none;font-size:12px;color:var(--muted);white-space:nowrap}
+.acct-btn{flex:none;max-width:9em;overflow:hidden;text-overflow:ellipsis}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--raised)}
 .seg button{border:0;background:none;padding:4px 10px;cursor:pointer;color:var(--muted);font-size:13px}
 .seg button+button{border-left:1px solid var(--line)}
@@ -63,7 +64,9 @@ claude-header{grid-area:bar;display:flex;align-items:center;gap:8px;padding:8px 
   .app.cands-on{grid-template-rows:auto minmax(340px,60%) minmax(0,1fr)}
   claude-header{padding:6px 12px}
   .bar-in{gap:6px 8px;flex-wrap:wrap}.bar-in h1{font-size:17px;margin-right:auto}
-  .tabs{order:3;flex:1 0 100%}
+  .bar-tools{order:2}
+  .tabs{order:3;flex:1 1 calc(100% - 120px)}
+  .acct-btn{order:4;max-width:110px}
   .sync{display:none}
 }
 </style>
@@ -72,8 +75,9 @@ claude-header{grid-area:bar;display:flex;align-items:center;gap:8px;padding:8px 
   <div class="bar-in">
     <h1><b>우리 집</b> 가구 배치</h1>
     <nav class="tabs" id="tabs" aria-label="방 목록"></nav>
+    <span class="sync" id="sync" role="status"></span>
+    <button type="button" class="btn acct-btn" id="acct-btn" hidden>로그인</button>
     <div class="bar-tools">
-      <span class="sync" id="sync" role="status"></span>
       <div class="seg" role="group" aria-label="치수 단위">
         <button type="button" id="unit-cm" aria-pressed="true">cm</button><button type="button" id="unit-mm" aria-pressed="false">mm</button>
       </div>
@@ -281,6 +285,44 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       <button type="button" class="btn primary" id="shot-save" hidden>PNG로 저장</button>
     </div>
   </div>
+</dialog>
+
+<style>
+dialog.acct{width:min(440px,calc(100% - 24px))}
+.acct .fld{grid-template-columns:4.5em minmax(0,1fr)}
+.acct .fld input{font-size:15px}
+.acct-err{margin:0;min-height:1.4em;font-size:13px;color:var(--bad)}
+.acct-me{margin:0;font-size:15px}
+.acct-me b{font-weight:600}
+.acct .sec{border-bottom:0;padding:2px 0 0}
+</style>
+<dialog class="shot acct" id="acct" aria-labelledby="acct-title">
+  <form class="shot-in" id="acct-form" novalidate>
+    <div class="shot-top">
+      <h2 id="acct-title">로그인</h2>
+      <button type="button" class="btn" id="acct-close">닫기</button>
+    </div>
+    <div class="sec" id="acct-out">
+      <p class="note">아이디와 비밀번호를 정해 두면 배치가 서버에도 저장되어, 다른 기기에서 같은 아이디로 로그인해 이어서 볼 수 있습니다. 이메일은 받지 않습니다.</p>
+      <label class="fld"><span>아이디</span><input id="acct-id" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="30"></label>
+      <label class="fld"><span>비밀번호</span><input id="acct-pw" type="password" autocomplete="current-password" maxlength="100"></label>
+      <p class="acct-err" id="acct-err" role="alert"></p>
+      <div class="row">
+        <button type="submit" class="btn primary" id="acct-login">로그인</button>
+        <button type="button" class="btn" id="acct-new">이 아이디로 새로 만들기</button>
+      </div>
+      <p class="note">아이디는 2~30자로 한글, 영문, 숫자와 밑줄(_), 점(.), 하이픈(-)을 쓸 수 있고, 비밀번호는 6자 이상입니다. 비밀번호를 되찾는 기능은 없으니 잊지 않게 적어 두세요.</p>
+    </div>
+    <div class="sec" id="acct-in" hidden>
+      <p class="acct-me"><b id="acct-name"></b> 아이디로 로그인되어 있습니다.</p>
+      <p class="note">고친 내용은 몇 초 안에 서버에 저장됩니다. 다른 기기에서도 같은 아이디로 로그인하면 이어서 볼 수 있고, 앱을 다시 열 때마다 서버의 새 내용을 받아 옵니다.</p>
+      <p class="note" id="acct-state"></p>
+      <div class="row">
+        <button type="button" class="btn" id="acct-pull">서버에서 다시 받기</button>
+        <button type="button" class="btn danger" id="acct-logout">로그아웃</button>
+      </div>
+    </div>
+  </form>
 </dialog>
 
 <script src="vendor/three.min.js"></script>
@@ -1839,7 +1881,121 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
   /* ---------- 갱신 ---------- */
   function changed(o) {
     state.updatedAt = Date.now(); state.sample = false;
-    saveLocal(); scheduleCloud(); refresh(o || {});
+    saveLocal(); scheduleCloud(); srvSchedule(); refresh(o || {});
+  }
+
+  /* ---------- 로그인과 서버 저장: 깃허브 웹앱에서만 쓴다 ----------
+     서버에는 아이디·비밀번호를 확인하는 함수만 열려 있고, 표는 직접 읽거나 쓸 수 없다. */
+  var SB = { url: 'https://dujqmycvyrcixcqzzynv.supabase.co', key: 'sb_publishable_3zHFOt3BC_-C8tVSbmdEqw_jqxR0z_L' };
+  var ACCT = 'furniture-planner:acct', acct = null, srvTimer = 0, srvBusy = false, srvAgain = false;
+  var ERR = {
+    bad_id: '아이디는 2~30자로, 한글·영문·숫자와 _ . - 만 쓸 수 있습니다.',
+    bad_pass: '비밀번호는 6자 이상으로 정해 주세요.',
+    taken: '이미 쓰이는 아이디입니다. 로그인하거나 다른 아이디를 정해 주세요.',
+    bad_login: '아이디나 비밀번호가 맞지 않습니다.',
+    locked: '비밀번호가 여러 번 틀려 15분 동안 잠겼습니다. 잠시 뒤에 다시 해 주세요.',
+    too_big: '저장할 내용이 너무 큽니다.',
+    server: '서버에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.'
+  };
+  function errText(e) { return ERR[(e && e.error) || 'server'] || ERR.server; }
+  function rpc(fn, body) {
+    return fetch(SB.url + '/rest/v1/rpc/' + fn, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SB.key }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok || !j || typeof j !== 'object') throw { error: 'server' }; return j; }); });
+  }
+  function loadAcct() { try { var a = JSON.parse(localStorage.getItem(ACCT)); return a && typeof a.id === 'string' && typeof a.token === 'string' ? { id: a.id, token: a.token } : null; } catch (e) { return null; } }
+  function saveAcct() { try { if (acct) localStorage.setItem(ACCT, JSON.stringify(acct)); else localStorage.removeItem(ACCT); } catch (e) { /* 저장소를 못 쓰면 이번 방문 동안만 로그인 */ } }
+  function srvSync(t) { setSync(t); $('acct-state').textContent = t; }
+  function renderAcct() {
+    var b = $('acct-btn');
+    b.hidden = !WEB; b.textContent = acct ? acct.id : '로그인';
+    b.title = acct ? acct.id + ' 아이디로 로그인됨' : '로그인하면 다른 기기에서도 이어서 볼 수 있습니다';
+    $('acct-out').hidden = !!acct; $('acct-in').hidden = !acct;
+    $('acct-title').textContent = acct ? '로그인 정보' : '로그인';
+    if (acct) $('acct-name').textContent = acct.id;
+    if (WEB) $('backup-note').textContent = acct
+      ? '로그인되어 있어 고친 내용이 이 기기와 서버에 함께 저장됩니다. 백업 파일은 따로 보관해 두고 싶을 때 내려받으세요.'
+      : '고친 내용은 이 기기의 브라우저에 바로 저장됩니다. 다른 기기에서도 보려면 위쪽의 로그인을 쓰고, 따로 보관하려면 백업 파일을 내려받아 두세요.';
+  }
+  function applyRemote(data, updated) {
+    var next = normState(data);
+    if (!next) return false;
+    next.updatedAt = updated;
+    checkpoint(); state = next; sel = null; selOp = null; clearCands(); saveLocal(); refresh({ all: true });
+    if (S.ok) S.fit(room().items);
+    return true;
+  }
+  function lostLogin() {
+    acct = null; saveAcct(); renderAcct(); srvSync('로그인이 풀려 이 기기에만 저장됨');
+    toast('로그인이 풀렸습니다. 다시 로그인해 주세요.');
+  }
+  function srvSchedule() { if (!acct) return; clearTimeout(srvTimer); srvTimer = setTimeout(srvPush, 1500); }
+  function srvPush() {
+    if (!acct) return;
+    if (srvBusy) { srvAgain = true; return; }
+    srvBusy = true; srvSync('서버에 저장하는 중');
+    var body = JSON.parse(JSON.stringify(state)), a = acct;
+    rpc('rp_save', { p_id: a.id, p_token: a.token, p_data: body, p_updated: body.updatedAt }).then(function (j) {
+      if (j.error === 'bad_token') return lostLogin();
+      if (j.error) return srvSync('서버에 저장하지 못해 이 기기에만 저장됨');
+      if (j.saved) return srvSync('서버에 저장됨');
+      return srvPull();
+    }, function () { srvSync('인터넷에 연결되지 않아 이 기기에만 저장됨'); })
+      .then(function () { srvBusy = false; if (srvAgain) { srvAgain = false; srvPush(); } });
+  }
+  /* 서버 쪽이 더 새것이면 받아 오고, 이 기기 쪽이 더 새것이면 올린다 */
+  function srvPull(loud) {
+    if (!acct) return Promise.resolve();
+    var a = acct;
+    return rpc('rp_load', { p_id: a.id, p_token: a.token }).then(function (j) {
+      if (j.error === 'bad_token') return lostLogin();
+      if (j.error) return;
+      var upd = Number(j.updated) || 0;
+      if (j.data && upd > state.updatedAt) {
+        if (dragging || typing()) return;
+        if (applyRemote(j.data, upd)) { srvSync('서버에 저장됨'); if (loud !== false) toast('다른 기기에서 고친 내용을 받아 왔습니다.'); }
+      } else if (upd < state.updatedAt) srvSchedule();
+      else srvSync('서버에 저장됨');
+    }, function () { srvSync('인터넷에 연결되지 않아 이 기기에만 저장됨'); });
+  }
+  function doLogin(create) {
+    var id = $('acct-id').value.trim(), pw = $('acct-pw').value;
+    if (!id || !pw) { $('acct-err').textContent = '아이디와 비밀번호를 넣어 주세요.'; return; }
+    $('acct-err').textContent = ''; $('acct-login').disabled = $('acct-new').disabled = true;
+    var req = create
+      ? rpc('rp_signup', { p_id: id, p_pass: pw, p_data: JSON.parse(JSON.stringify(state)), p_updated: state.updatedAt })
+      : rpc('rp_login', { p_id: id, p_pass: pw });
+    req.then(function (j) {
+      if (j.error) { $('acct-err').textContent = errText(j); return; }
+      acct = { id: j.id, token: j.token }; saveAcct(); $('acct-pw').value = '';
+      renderAcct(); closeAcct();
+      if (create) { srvSync('서버에 저장됨'); toast(j.id + ' 아이디를 만들었습니다. 다른 기기에서도 이 아이디로 로그인하면 됩니다.'); return; }
+      var upd = Number(j.updated) || 0;
+      if (j.data && upd > 0 && upd !== state.updatedAt && applyRemote(j.data, upd)) toast('서버에 저장된 배치를 불러왔습니다. 이 기기에 있던 내용은 되돌리기로 돌아갈 수 있습니다.');
+      else if (!j.data || upd === 0) srvPush();
+      srvSync('서버에 저장됨');
+    }, function (e) { $('acct-err').textContent = errText(e); })
+      .then(function () { $('acct-login').disabled = $('acct-new').disabled = false; });
+  }
+  function openAcct() {
+    renderAcct(); $('acct-err').textContent = '';
+    var d = $('acct'); if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    if (!acct) setTimeout(function () { $('acct-id').focus(); }, 30);
+  }
+  function closeAcct() { var d = $('acct'); if (d.close) d.close(); else d.removeAttribute('open'); }
+  function doLogout() {
+    var a = acct; acct = null; saveAcct(); renderAcct(); closeAcct(); srvSync('이 브라우저에 저장됨');
+    if (a) rpc('rp_logout', { p_id: a.id, p_token: a.token }).catch(function () { /* 이미 풀린 경우 */ });
+    toast('로그아웃했습니다. 이 기기에 있던 배치는 그대로 남습니다.');
+  }
+  function bindAcct() {
+    $('acct-btn').addEventListener('click', openAcct);
+    $('acct-close').addEventListener('click', closeAcct);
+    $('acct-form').addEventListener('submit', function (e) { e.preventDefault(); doLogin(false); });
+    $('acct-new').addEventListener('click', function () { doLogin(true); });
+    $('acct-logout').addEventListener('click', doLogout);
+    $('acct-pull').addEventListener('click', function () { srvSync('서버에서 받는 중'); srvPull(); });
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') srvPull(); });
+    window.addEventListener('online', function () { srvPull(); });
   }
   function refresh(o) {
     var r = room();
@@ -2520,7 +2676,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     $('backup-file').addEventListener('change', function (e) { backupLoad(e.target.files && e.target.files[0]); });
     document.addEventListener('keydown', function (e) {
       var t = e.target;
-      if ($('shot').open || (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'))) return;
+      if ($('shot').open || $('acct').open || (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'))) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undo(); return; }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       var op = selOp ? opening(selOp) : null;
@@ -2552,6 +2708,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     if (S.ok) { S.fit(room().items); nudgeFonts(); }
     cloud();
     backupShow();
+    if (WEB) { bindAcct(); acct = loadAcct(); renderAcct(); if (acct) { srvSync('서버에서 받는 중'); srvPull(false); } }
     if (!WEB) window.claude.use('downloads').then(function (d) { downloads = d || null; shotNote(); backupShow(); }, function () { /* 저장 기능 없음 */ });
     if (WEB && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () { /* 브라우저가 거절해도 그대로 쓴다 */ });
     var hot = window.claude && window.claude.hot;
