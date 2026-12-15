@@ -138,7 +138,7 @@ claude-header{grid-area:bar;display:flex;align-items:center;gap:8px;padding:8px 
   </div>
   <div class="hud tr"><button type="button" class="btn" id="shot-open">이미지로 보기</button></div>
   <p class="toast" id="toast" role="status" hidden></p>
-  <p class="hint" id="hint">가구를 끌면 옮겨지고, 빈 곳을 끌면 방이 돌아갑니다. 바닥 눈금 한 칸은 50cm입니다.</p>
+  <p class="hint" id="hint">빈 곳을 끌면 방이 돌아갑니다. 가구와 문, 창은 끌어서 옮기고, 고르면 나오는 노란 손잡이로 크기를 바꿉니다. 벽 바깥 손잡이는 방 크기를 바꿉니다.</p>
   <div class="selbar" id="selbar" hidden>
     <div class="who"><b id="sel-name"></b><span class="num" id="sel-sum"></span></div>
     <button type="button" class="btn" id="sel-rot">90° 돌리기</button>
@@ -174,7 +174,8 @@ select.sel{border:1px solid var(--line);border-radius:6px;background:var(--raise
 .x{border:0;background:none;color:var(--muted);cursor:pointer;padding:4px 8px;border-radius:6px;font-size:12px}
 .x:hover{color:var(--bad);background:var(--raised)}
 .push{margin-left:auto}.fld.grow{flex:1}
-.op{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.op{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--paper);cursor:pointer}
+.op.sel{border-color:var(--ink);box-shadow:inset 4px 0 0 var(--accent)}
 .op-top{display:flex;gap:6px;align-items:center}
 .op-top select{flex:1}
 .chips{display:flex;flex-wrap:wrap;gap:5px}
@@ -224,7 +225,7 @@ select.sel{border:1px solid var(--line);border-radius:6px;background:var(--raise
         <button type="button" class="btn" id="add-door">문 추가</button>
         <button type="button" class="btn" id="add-window">창문 추가</button>
       </div>
-      <p class="note">위치는 평면도에서 본 벽의 왼쪽 끝이나 위쪽 끝에서 잰 거리입니다. 화면에 벽 이름이 적혀 있습니다.</p>
+      <p class="note">위치는 평면도에서 본 벽의 왼쪽 끝이나 위쪽 끝에서 잰 거리입니다. 화면에서 문이나 창을 끌어 옮길 수도 있고, 다른 벽 쪽으로 끌면 그 벽으로 넘어갑니다.</p>
     </section>
     <section class="sec">
       <h2><span class="no">3</span>가구<span class="side" id="item-count"></span></h2>
@@ -861,7 +862,9 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
 
   var T = 9; /* 벽 두께 */
   var renderer, scene, cam3, camTop, camShot, ctl3, ctlTop, canvas, host, sun;
-  var roomG, itemG, labelG, overG, dimG, dimSide = {}, walls = {}, wallLabels = {}, room = null, labelScale = 1;
+  var world, roomG, itemG, labelG, overG, handleG, wallHandleG, pickG, dimG, dimSide = {}, walls = {}, wallLabels = {}, wallHandles = {}, opsInfo = {}, room = null, labelScale = 1;
+  var V3 = THREE.Vector3, UP = new THREE.Vector3(0, 1, 0), HM = {}, PICKM = new THREE.MeshBasicMaterial({ visible: false });
+  S.handles = []; S.wallHandleList = [];
   var UNIT = new THREE.BoxGeometry(1, 1, 1), mats = {}, basics = {}, theme = { key: '' }, floorTex = null;
   var WALL_NAME = { N: '위쪽 벽', S: '아래쪽 벽', W: '왼쪽 벽', E: '오른쪽 벽' };
 
@@ -1139,7 +1142,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     var sig = JSON.stringify([r.w, r.d, r.h, r.openings, theme.key, S.fmt(100)]);
     if (sig === S.roomSig) return;
     S.roomSig = sig;
-    clear(roomG); walls = {}; wallLabels = {};
+    clear(roomG); clear(pickG); clear(wallHandleG); walls = {}; wallLabels = {}; wallHandles = {}; opsInfo = {}; S.wallHandleList = [];
     labelScale = Math.min(2.4, Math.max(0.85, Math.max(r.w, r.d) / 440));
     if (!floorTex) floorTex = plankTexture();
     var tex = floorTex.clone(); tex.needsUpdate = true; tex.repeat.set(r.w / 240, r.d / 240);
@@ -1176,6 +1179,19 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       });
       strip(base, wall, cur, end, '#2b3440', 1.2);
       var g = buildWall(r, wall, ops); walls[wall] = g; roomG.add(g);
+      /* 문·창을 집는 보이지 않는 상자 */
+      ops.forEach(function (p) {
+        opsInfo[p.o.id] = p;
+        var horiz = wall === 'N' || wall === 'S', c = wallPoint(wall, (p.a + p.b) / 2, 0, T / 2), mesh = new THREE.Mesh(UNIT, PICKM);
+        mesh.scale.set(horiz ? p.b - p.a : T + 28, p.y1, horiz ? T + 28 : p.b - p.a);
+        mesh.position.set(c.x, p.y1 / 2, c.z); mesh.userData = { op: p.o.id, wall: wall };
+        pickG.add(mesh);
+      });
+      /* 방 크기를 바꾸는 벽 손잡이: 자리는 wallVis에서 정한다 */
+      var hl = Math.min(46 * labelScale, L * 0.4), hm = wall === 'N' || wall === 'S' ? handleMesh(hl, 8 * labelScale, 2) : handleMesh(8 * labelScale, hl, 2);
+      wallHandleG.add(hm); wallHandles[wall] = hm;
+      var nv = { N: [0, -1], S: [0, 1], W: [-1, 0], E: [1, 0] }[wall];
+      S.wallHandleList.push({ kind: 'wall', wall: wall, mesh: hm, dir: new V3(nv[0], 0, nv[1]) });
       var sp = label(WALL_NAME[wall], 'wall', 13 * labelScale);
       sp.userData.at = L * 0.24;
       wallLabels[wall] = sp; roomG.add(sp);
@@ -1196,7 +1212,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     sun.position.set(r.w / 2 - r.w * 0.28 - 60, r.h + 460, r.d / 2 + r.d * 0.22 + 90);
     sun.target.position.set(r.w / 2, 0, r.d / 2); sun.target.updateMatrixWorld();
     var sc = sun.shadow.camera; sc.left = -rad; sc.right = rad; sc.top = rad; sc.bottom = -rad; sc.near = 10; sc.far = r.h + 1200; sc.updateProjectionMatrix();
-    onResize();
+    if (S.dragging) S.render(); else onResize();
   };
   function wallVis(cam, plan) {
     if (!room) return;
@@ -1207,12 +1223,69 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       var sp = wallLabels[w], y = walls[w].visible ? room.h + 14 * labelScale : 12 * labelScale;
       sp.position.copy(wallPoint(w, sp.userData.at, y, walls[w].visible ? T / 2 : T + 11 * labelScale));
       sp.visible = S.showNames;
+      var hm = wallHandles[w];
+      if (hm) { var up = walls[w].visible, Lw = P.wallLen(room, w); hm.position.copy(wallPoint(w, up ? Lw / 2 : Lw * 0.72, up ? room.h + 1.5 : 1.5, up ? T / 2 : T + 15 * labelScale)); }
     });
     /* 치수선은 카메라 쪽으로 트인 변에 둔다 */
     if (dimSide.S) {
       var useN = !plan && vis.S && !vis.N, useW = !plan && vis.E && !vis.W;
       dimSide.S.visible = !useN; dimSide.N.visible = useN; dimSide.E.visible = !useW; dimSide.W.visible = useW;
     }
+  }
+
+  /* ---------- 손잡이 ---------- */
+  function HMat(color, order) {
+    var k = color + order;
+    if (!HM[k]) HM[k] = new THREE.MeshBasicMaterial({ color: color, depthTest: false, depthWrite: false, transparent: true });
+    return HM[k];
+  }
+  /* 테두리 있는 노란 납작 상자. 다른 물건에 가려도 늘 보이게 깊이 검사를 끈다. */
+  function handleMesh(lx, lz, ly) {
+    var g = new THREE.Group(), k = labelScale;
+    var o = new THREE.Mesh(UNIT, HMat(theme.ink, 1)); o.scale.set(lx + 2.6 * k, ly, lz + 2.6 * k); o.renderOrder = 44;
+    var f = new THREE.Mesh(UNIT, HMat(theme.accent, 2)); f.scale.set(lx, ly + 0.4, lz); f.renderOrder = 45;
+    g.add(o, f);
+    return g;
+  }
+  function rotVec(lx, lz, rot) { var a = P.norm(rot) * Math.PI / 180, c = Math.round(Math.cos(a)), s = Math.round(Math.sin(a)); return new V3(lx * c + lz * s, 0, -lx * s + lz * c); }
+  function itemHandles(it) {
+    var k = labelScale, y = Math.min(it.h * 0.5, 90), list = [];
+    [['w', 1, 1, 0], ['w', -1, -1, 0], ['d', 1, 0, 1], ['d', -1, 0, -1]].forEach(function (q) {
+      var n = rotVec(q[2], q[3], it.rot), half = (q[0] === 'w' ? it.w : it.d) / 2, edge = q[0] === 'w' ? it.d : it.w;
+      var len = Math.min(26 * k, edge * 0.6), along = Math.abs(n.x) > 0.5;
+      var m = along ? handleMesh(7 * k, len, 2) : handleMesh(len, 7 * k, 2);
+      m.position.set(it.x + n.x * half, y, it.z + n.z * half); handleG.add(m);
+      list.push({ kind: 'size', id: it.id, axis: q[0], n: n, mesh: m, dir: n });
+    });
+    list[0].pair = list[1]; list[1].pair = list[0]; list[2].pair = list[3]; list[3].pair = list[2];
+    var hm = handleMesh(13 * k, 13 * k, 2); hm.position.set(it.x, it.h + 1.5, it.z); handleG.add(hm);
+    list.push({ kind: 'height', id: it.id, mesh: hm, dir: UP.clone(), only: '3d', pair: list[0], pairOf: list[1] });
+    return list;
+  }
+  function opOverlay(op) {
+    var p = opsInfo[op.id];
+    if (!p) return [];
+    var w = op.wall, k = labelScale, horiz = w === 'N' || w === 'S', L = P.wallLen(room, w), m = MB(theme.accent), gm = MB(theme.ink), list = [];
+    var c = wallPoint(w, (p.a + p.b) / 2, 0, T / 2);
+    bx(overG, horiz ? p.b - p.a : T + 6, 0.8, horiz ? T + 6 : p.b - p.a, c.x, 1.4, c.z, m, true);
+    var eg = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(horiz ? p.b - p.a : T + 3, p.y1 - p.y0, horiz ? T + 3 : p.b - p.a)), new THREE.LineBasicMaterial({ color: theme.accent }));
+    eg.position.set(c.x, (p.y0 + p.y1) / 2, c.z); overG.add(eg);
+    if (S.showDims) [[0, p.a], [p.b, L]].forEach(function (g) {
+      var len = g[1] - g[0];
+      if (len < 3) return;
+      var a = wallPoint(w, g[0], 0, -16 * k), b = wallPoint(w, g[1], 0, -16 * k), mid = wallPoint(w, (g[0] + g[1]) / 2, 0, -16 * k);
+      if (horiz) { bx(overG, len, 0.7, 1.2 * k, mid.x, 0.5, mid.z, gm, true); bx(overG, 1.2 * k, 0.7, 9 * k, a.x, 0.5, a.z, gm, true); bx(overG, 1.2 * k, 0.7, 9 * k, b.x, 0.5, b.z, gm, true); }
+      else { bx(overG, 1.2 * k, 0.7, len, mid.x, 0.5, mid.z, gm, true); bx(overG, 9 * k, 0.7, 1.2 * k, a.x, 0.5, a.z, gm, true); bx(overG, 9 * k, 0.7, 1.2 * k, b.x, 0.5, b.z, gm, true); }
+      var sp = label(S.fmt(len, true), 'gap', 14 * k); sp.position.set(mid.x, 7 * k, mid.z); sp.renderOrder = 40; overG.add(sp);
+    });
+    var ym = (p.y0 + p.y1) / 2;
+    [['a', p.a], ['b', p.b]].forEach(function (q) {
+      var pos = wallPoint(w, q[1], ym, -4), hm = horiz ? handleMesh(7 * k, 24 * k, 2) : handleMesh(24 * k, 7 * k, 2);
+      hm.position.copy(pos); handleG.add(hm);
+      list.push({ kind: 'opsize', id: op.id, side: q[0], mesh: hm, dir: horiz ? new V3(1, 0, 0) : new V3(0, 0, 1) });
+    });
+    list[0].pair = list[1]; list[1].pair = list[0];
+    return list;
   }
 
   /* ---------- 가구와 표시 ---------- */
@@ -1228,8 +1301,9 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     });
     return { d: Math.max(0, best), at: at };
   }
-  function overlay(items, marks, selId) {
-    clear(overG);
+  function overlay(items, marks, selId, selOp) {
+    clear(overG); clear(handleG); S.handles = [];
+    if (selOp && room) { var op = room.openings.filter(function (o) { return o.id === selOp; })[0]; if (op) S.handles = opOverlay(op); }
     items.forEach(function (it) {
       if (it.placed === false) return;
       var isSel = it.id === selId, isBad = marks && marks[it.id] === 'bad';
@@ -1242,6 +1316,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       if (!isSel) return;
       var eg = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(fp.x1 - fp.x0 + 1, it.h + 1, fp.z1 - fp.z0 + 1)), new THREE.LineBasicMaterial({ color: theme.accent }));
       eg.position.set(it.x, it.h / 2, it.z); overG.add(eg);
+      if (!it.locked) S.handles = S.handles.concat(itemHandles(it));
       if (!S.showDims) return;
       var rects = items.filter(function (o) { return o.id !== it.id && o.placed !== false; }).map(P.itemFp), k = labelScale, gm = MB(theme.ink);
       [0, 90, 180, 270].forEach(function (q) {
@@ -1255,7 +1330,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       });
     });
   }
-  S.setItems = function (items, marks, selId) {
+  S.setItems = function (items, marks, selId, selOp) {
     var seen = {};
     items.forEach(function (it) {
       if (it.placed === false) return;
@@ -1275,7 +1350,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     });
     labelG.visible = S.showNames;
     if (dimG) dimG.visible = S.showDims;
-    overlay(items, marks, selId);
+    overlay(items, marks, selId, selOp);
     S.render();
   };
 
@@ -1335,6 +1410,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     if (!renderer || !room) return;
     var plan = S.view === 'plan', cam = plan ? camTop : cam3;
     wallVis(cam, plan); sun.castShadow = !plan;
+    S.handles.forEach(function (h) { h.mesh.visible = !h.only || h.only === S.view; });
     renderer.render(scene, cam);
   };
   S.retheme = function () {
@@ -1342,11 +1418,20 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     Object.keys(S.meshes).forEach(function (id) { S.meshes[id].lsig = null; });
     if (room) S.setRoom(room);
   };
+  /* 왼쪽·위쪽 벽을 끄는 동안에는 방 원점이 움직이므로, 장면 전체를 반대로 밀어 둔다 */
+  S.setShift = function (dx, dz) { world.position.set(dx, 0, dz); S.render(); };
+  S.commitShift = function () {
+    var dx = -world.position.x, dz = -world.position.z;
+    if (!dx && !dz) return;
+    world.position.set(0, 0, 0);
+    [[cam3, ctl3], [camTop, ctlTop]].forEach(function (c) { c[0].position.x += dx; c[0].position.z += dz; c[1].target.x += dx; c[1].target.z += dz; c[1].update(); });
+    S.render();
+  };
   /* 지금 화면과 따로 크기를 정해 한 장 찍는다 */
   S.capture = function (mode, W, H) {
     var size = renderer.getSize(new THREE.Vector2()), pr = renderer.getPixelRatio(), aspect0 = cam3.aspect;
     renderer.setPixelRatio(1); renderer.setSize(W, H, false);
-    overG.visible = false;
+    overG.visible = false; handleG.visible = false; wallHandleG.visible = false;
     var cam = cam3;
     if (mode === 'plan') { cam = camShot; cam.zoom = 1; orthoFrame(cam, W / H); cam.position.set(room.w / 2, 3000, room.d / 2); cam.lookAt(room.w / 2, 0, room.d / 2); cam.updateMatrixWorld(); }
     else { cam3.aspect = W / H; cam3.updateProjectionMatrix(); }
@@ -1354,7 +1439,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     renderer.render(scene, cam);
     var out = document.createElement('canvas'); out.width = W; out.height = H;
     out.getContext('2d').drawImage(renderer.domElement, 0, 0);
-    overG.visible = true;
+    overG.visible = true; handleG.visible = true; wallHandleG.visible = true;
     cam3.aspect = aspect0; cam3.updateProjectionMatrix();
     renderer.setPixelRatio(pr); renderer.setSize(size.x, size.y, false);
     S.draw();
@@ -1370,13 +1455,15 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     renderer.setClearColor(0x000000, 0);
     readTheme();
     scene = new THREE.Scene();
+    world = new THREE.Group(); scene.add(world);
     roomG = new THREE.Group(); itemG = new THREE.Group(); labelG = new THREE.Group(); overG = new THREE.Group();
-    scene.add(roomG, itemG, overG, labelG);
+    handleG = new THREE.Group(); wallHandleG = new THREE.Group(); pickG = new THREE.Group();
+    world.add(roomG, itemG, overG, labelG, handleG, wallHandleG, pickG);
     scene.add(new THREE.AmbientLight(0xffffff, 0.28));
     scene.add(new THREE.HemisphereLight(0xffffff, 0xd9d0c2, 0.5));
     sun = new THREE.DirectionalLight(0xffffff, 0.36);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 1.2; sun.shadow.radius = 3;
-    scene.add(sun, sun.target);
+    world.add(sun, sun.target);
     cam3 = new THREE.PerspectiveCamera(38, 1, 5, 9000);
     camTop = new THREE.OrthographicCamera(-1, 1, 1, -1, 10, 9000); camTop.up.set(0, 0, -1);
     camShot = new THREE.OrthographicCamera(-1, 1, 1, -1, 10, 9000); camShot.up.set(0, 0, -1);
@@ -1390,42 +1477,155 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     ctlTop.addEventListener('change', S.render); ctlTop.enabled = false;
     if (window.ResizeObserver) new ResizeObserver(onResize).observe(host); else window.addEventListener('resize', onResize);
 
-    /* 가구 집기와 끌기. OrbitControls보다 먼저 받으려고 부모에서 캡처 단계로 듣는다. */
-    var ray = new THREE.Raycaster(), ptr = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), down = null;
-    function aim(e) { var b = canvas.getBoundingClientRect(); ptr.set((e.clientX - b.left) / b.width * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1); ray.setFromCamera(ptr, S.view === 'plan' ? camTop : cam3); }
-    function pick(e) {
+    /* 집기와 끌기. OrbitControls보다 먼저 받으려고 부모에서 캡처 단계로 듣는다.
+       화면에서 가까운 노란 손잡이를 먼저 찾고, 없으면 가구와 문·창을 광선으로 찾는다. */
+    var ray = new THREE.Raycaster(), ptr = new THREE.Vector2(), down = null, queued = null, raf = 0;
+    function cam() { return S.view === 'plan' ? camTop : cam3; }
+    function active() { return S.view === 'plan' ? ctlTop : ctl3; }
+    function aim(e) { var b = canvas.getBoundingClientRect(); ptr.set((e.clientX - b.left) / b.width * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1); ray.setFromCamera(ptr, cam()); }
+    function screen(v) { var b = canvas.getBoundingClientRect(), q = v.clone().project(cam()); return { x: b.left + (q.x + 1) / 2 * b.width, y: b.top + (1 - q.y) / 2 * b.height, z: q.z }; }
+    function wpos(h) { return h.mesh.getWorldPosition(new V3()); }
+    function sdist(a, b) { var p = screen(wpos(a)), q = screen(wpos(b)); return Math.hypot(p.x - q.x, p.y - q.y); }
+    function pickHandle(e) {
+      var R = e.pointerType === 'mouse' ? 15 : 30, best = null, bd = Infinity;
+      S.handles.concat(S.wallHandleList).forEach(function (h) {
+        if (!h.mesh.visible || (h.only && h.only !== S.view)) return;
+        var s = screen(wpos(h));
+        if (s.z > 1 || s.z < -1) return;
+        /* 작게 보이는 가구에서는 손잡이가 몸통을 다 덮지 않도록 집는 범위를 줄인다 */
+        var r = R;
+        if (h.pairOf) r = Math.min(R, Math.max(7, sdist(h.pair, h.pairOf) * 0.25));
+        else if (h.pair) r = Math.min(R, Math.max(7, sdist(h, h.pair) * 0.28));
+        var d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
+        if (d < r && d < bd) { bd = d; best = h; }
+      });
+      return best;
+    }
+    function pickObject(e) {
       aim(e);
-      var hits = ray.intersectObjects(itemG.children, true);
-      for (var i = 0; i < hits.length; i++) { var o = hits[i].object; while (o && !(o.userData && o.userData.id)) o = o.parent; if (o) return o.userData.id; }
+      var hits = ray.intersectObjects([itemG, pickG], true);
+      for (var i = 0; i < hits.length; i++) {
+        var o = hits[i].object;
+        if (o.userData && o.userData.op) {
+          if (S.view === 'plan' || (walls[o.userData.wall] && walls[o.userData.wall].visible)) return { type: 'op', id: o.userData.op };
+          continue;
+        }
+        while (o && !(o.userData && o.userData.id)) o = o.parent;
+        if (o) return { type: 'item', id: o.userData.id };
+      }
       return null;
     }
-    function floorAt(e) { aim(e); var p = new THREE.Vector3(); return ray.ray.intersectPlane(plane, p) ? p : null; }
-    function active() { return S.view === 'plan' ? ctlTop : ctl3; }
+    function onPlane(e, normal, point) {
+      aim(e);
+      var pl = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, point), out = new V3();
+      return ray.ray.intersectPlane(pl, out) ? out : null;
+    }
+    function toRoom(v) { return v ? v.clone().sub(world.position) : null; }
+    function nearestWall(x, z, prefer) {
+      var best = null;
+      [['N', z, x], ['S', room.d - z, x], ['W', x, z], ['E', room.w - x, z]].forEach(function (w) {
+        var d = Math.abs(w[1]) - (w[0] === prefer ? 40 : 0);
+        if (!best || d < best.d) best = { d: d, wall: w[0], t: w[2] };
+      });
+      return best;
+    }
+    /* 문·창을 옮길 때: 가리키는 벽면, 또는 가리키는 바닥에서 가장 가까운 벽과 그 벽 위의 자리 */
+    function surfaceAt(e, prefer) {
+      if (S.view === 'plan') { var f = toRoom(onPlane(e, UP, world.position)); return f ? nearestWall(f.x, f.z, prefer) : null; }
+      aim(e);
+      var o = ray.ray.origin.clone().sub(world.position), d = ray.ray.direction, best = null;
+      [['N', 'z', 0, 'x', room.w], ['S', 'z', room.d, 'x', room.w], ['W', 'x', 0, 'z', room.d], ['E', 'x', room.w, 'z', room.d]].forEach(function (w) {
+        if (!walls[w[0]] || !walls[w[0]].visible || Math.abs(d[w[1]]) < 1e-6) return;
+        var t = (w[2] - o[w[1]]) / d[w[1]];
+        if (t <= 0) return;
+        var y = o.y + d.y * t, along = o[w[3]] + d[w[3]] * t;
+        if (y < 0 || y > room.h || along < -10 || along > w[4] + 10) return;
+        if (!best || t < best.t) best = { t: t, wall: w[0], along: along };
+      });
+      if (Math.abs(d.y) > 1e-6) {
+        var tf = -o.y / d.y;
+        if (tf > 0 && (!best || tf < best.t)) {
+          var fx = o.x + d.x * tf, fz = o.z + d.z * tf;
+          if (fx > -60 && fx < room.w + 60 && fz > -60 && fz < room.d + 60) { var nw = nearestWall(fx, fz, prefer); best = { t: tf, wall: nw.wall, along: nw.t }; }
+        }
+      }
+      return best ? { wall: best.wall, t: best.along } : null;
+    }
+    /* 한 벽을 따라 잰 자리 */
+    function alongWall(e, wall) {
+      var horiz = wall === 'N' || wall === 'S', p = null;
+      if (S.view !== 'plan') {
+        var pt = new V3(wall === 'E' ? room.w : 0, 0, wall === 'S' ? room.d : 0).add(world.position);
+        p = toRoom(onPlane(e, horiz ? new V3(0, 0, 1) : new V3(1, 0, 0), pt));
+      }
+      if (!p) p = toRoom(onPlane(e, UP, world.position));
+      return p ? (horiz ? p.x : p.z) : null;
+    }
+    function measure(t, e) {
+      var m = {};
+      if (t.type === 'item') m.p = toRoom(onPlane(e, UP, world.position));
+      else if (t.type === 'op') { m.surface = surfaceAt(e, t.wall); m.along = alongWall(e, t.wall); }
+      else if (t.h.kind === 'size') m.p = toRoom(onPlane(e, UP, t.anchor));
+      else if (t.h.kind === 'height') {
+        var cd = new V3(); cam().getWorldDirection(cd); cd.y = 0;
+        if (cd.lengthSq() < 1e-6) cd.set(0, 0, 1);
+        var q = onPlane(e, cd.normalize(), t.anchor); m.y = q ? q.y : null;
+      } else if (t.h.kind === 'opsize') m.along = alongWall(e, t.wall);
+      else if (t.h.kind === 'wall') m.w = onPlane(e, UP, t.anchor);
+      return m;
+    }
+    function cursorFor(h) {
+      if (h.kind === 'height') return 'ns-resize';
+      var p = wpos(h), a = screen(p), b = screen(p.clone().add(h.dir.clone().multiplyScalar(30)));
+      var ang = Math.abs(Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI) % 180;
+      if (ang < 22.5 || ang > 157.5) return 'ew-resize';
+      if (ang > 67.5 && ang < 112.5) return 'ns-resize';
+      return (b.x - a.x) * (b.y - a.y) > 0 ? 'nwse-resize' : 'nesw-resize';
+    }
+    function hover(e) {
+      var h = pickHandle(e);
+      canvas.style.cursor = h ? cursorFor(h) : '';
+      canvas.classList.toggle('over', !h && !!pickObject(e));
+    }
     host.addEventListener('pointerdown', function (e) {
-      if (e.target !== canvas || (e.pointerType === 'mouse' && e.button !== 0) || down) return;
-      var id = pick(e);
-      down = { x: e.clientX, y: e.clientY, id: id, pid: e.pointerId, moved: false, drag: false };
-      if (!id) return;
-      cb.select(id);
-      var it = cb.item(id), fp = floorAt(e);
-      if (it && !it.locked && fp) { down.drag = true; down.off = { x: fp.x - it.x, z: fp.z - it.z }; active().enabled = false; try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ } }
+      if (e.target !== canvas || (e.pointerType === 'mouse' && e.button !== 0) || down || !room) return;
+      var h = pickHandle(e), t = h ? { type: 'handle', h: h } : pickObject(e);
+      down = { x: e.clientX, y: e.clientY, pid: e.pointerId, moved: false, drag: false, t: t };
+      if (!t) return;
+      var oid = t.type === 'op' ? t.id : h && h.kind === 'opsize' ? h.id : null;
+      if (oid) { var op = room.openings.filter(function (o) { return o.id === oid; })[0]; t.wall = op ? op.wall : 'N'; }
+      if (h) t.anchor = wpos(h);
+      var m0 = measure(t, e);
+      if (cb.down(t, m0)) {
+        down.drag = true; down.m0 = m0; S.dragging = true; active().enabled = false;
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 무시 */ }
+      }
     }, true);
+    function flush() {
+      raf = 0;
+      if (!down || !queued) return;
+      var e = queued; queued = null;
+      cb.move(down.t, down.m0, measure(down.t, e));
+    }
     window.addEventListener('pointermove', function (e) {
-      if (!down) { if (e.target === canvas && e.pointerType === 'mouse') canvas.classList.toggle('over', !!pick(e)); return; }
+      if (!down) { if (e.target === canvas && e.pointerType === 'mouse') hover(e); return; }
       if (e.pointerId !== down.pid) return;
       if (!down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) return;
       down.moved = true;
       if (!down.drag) return;
-      var fp = floorAt(e);
-      if (fp) cb.drag(down.id, fp.x - down.off.x, fp.z - down.off.z);
+      queued = e;
+      if (!raf) raf = requestAnimationFrame(flush);
     });
     function up(e) {
       if (!down || e.pointerId !== down.pid) return;
-      var d = down; down = null;
-      if (d.drag) { active().enabled = true; if (d.moved) cb.dragEnd(d.id); }
-      else if (!d.id && !d.moved && e.type === 'pointerup') cb.select(null);
+      if (down.drag && queued) { if (raf) cancelAnimationFrame(raf); flush(); }
+      var d = down; down = null; queued = null; raf = 0;
+      if (d.drag) { S.dragging = false; active().enabled = true; cb.up(d.t, d.moved); }
+      else if (!d.t && !d.moved && e.type === 'pointerup') cb.clear();
     }
     window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    /* 방 좌표를 화면 좌표로 바꾼다 (점검용) */
+    S.toScreen = function (x, y, z) { return screen(new V3(x, y, z).add(world.position)); };
     S.ok = true;
     return true;
   };
@@ -1439,7 +1639,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
   var P = window.Planner, S = window.Scene3;
   var WEB = !(window.claude && typeof window.claude.use === 'function');
   var LS = 'furniture-planner:v1', DOC = 'plans/home';
-  var state = null, sel = null, view = '3d', marks = {}, info = null;
+  var state = null, sel = null, selOp = null, drag = null, view = '3d', marks = {}, info = null;
   var cands = [], shown = [], candIdx = -1, candRoom = null, seed = 3;
   var past = [], lastTag = '', lastAt = 0, dragging = false;
   var KIND_ORDER = ['bed', 'wardrobe', 'desk', 'chair', 'bookshelf', 'dresser', 'nightstand', 'vanity', 'sofa', 'tv', 'table', 'fridge', 'crib', 'piano', 'box'];
@@ -1584,10 +1784,13 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
   }
   function refresh(o) {
     var r = room();
+    if (sel && !item(sel)) sel = null;
+    if (selOp && !opening(selOp)) selOp = null;
     info = P.inspect(r, r.items); marks = info.marks;
-    if (S.ok) { S.setRoom(r); S.setItems(r.items, marks, sel); } else drawFallback();
+    if (S.ok) { S.setRoom(r); S.setItems(r.items, marks, sel, selOp); } else drawFallback();
     if (o.all) { renderTabs(); renderRoom(); renderOps(true); renderItems(true); }
     else { if (o.ops) renderOps(true); renderItems(!!o.items); }
+    markOps();
     $('room-read').textContent = (r.w / 100).toFixed(2) + ' × ' + (r.d / 100).toFixed(2) + ' m, ' + areaText(r);
     $('sample-note').hidden = !state.sample;
     renderChecks(); renderSelbar(); markCand();
@@ -1754,8 +1957,8 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     });
   }
   function pick(id, reveal) {
-    if (sel === id) return;
-    sel = id; refresh({ items: true });
+    if (sel === id && !selOp) return;
+    sel = id; selOp = null; refresh({ items: true });
     if (id && reveal) { var row = $('items').querySelector('.it[data-id="' + id + '"]'); if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' }); }
   }
   function addItem(kind) {
@@ -1792,12 +1995,185 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     checkpoint(); it.locked = !it.locked; changed({ items: true });
   }
   function renderSelbar() {
-    var it = sel ? item(sel) : null, show = !!it && it.placed !== false && S.ok;
+    var it = sel ? item(sel) : null, op = selOp ? opening(selOp) : null, show = S.ok && (!!op || (!!it && it.placed !== false));
     $('selbar').hidden = !show; $('stage').classList.toggle('has-sel', show);
     if (!show) return;
+    $('sel-rot').hidden = $('sel-lock').hidden = $('sel-dup').hidden = !!op;
+    if (op) {
+      var tn = TYPES.filter(function (t) { return t[0] === op.type; })[0], wn = WALLS.filter(function (w) { return w[0] === op.wall; })[0];
+      $('sel-name').textContent = tn[1] + ' · ' + wn[1];
+      $('sel-sum').textContent = '폭 ' + len(op.width) + ', ' + (op.wall === 'N' || op.wall === 'S' ? '왼쪽' : '위쪽') + ' 끝에서 ' + len(op.offset);
+      return;
+    }
     $('sel-name').textContent = it.name; $('sel-sum').textContent = sum(it) + ' ' + state.unit;
     $('sel-lock').setAttribute('aria-pressed', it.locked ? 'true' : 'false');
   }
+
+  /* ---------- 문과 창 고르기·끌기 ---------- */
+  function pickOp(id) {
+    if (selOp === id && !sel) return;
+    selOp = id; sel = null; refresh({ items: true });
+  }
+  function markOps() { Array.prototype.forEach.call($('ops').querySelectorAll('.op'), function (row) { row.classList.toggle('sel', row.dataset.id === selOp); }); }
+  function delOp(id) {
+    var r = room(); checkpoint();
+    r.openings = r.openings.filter(function (o) { return o.id !== id; });
+    if (selOp === id) selOp = null; clearCands(); changed({ ops: true });
+  }
+  /* 같은 벽의 다른 문·창과 겹치지 않는 가장 가까운 자리. 들어갈 틈이 없으면 null */
+  function fitOffset(r, op, wall, offset) {
+    var L = P.wallLen(r, wall), cur = 0, gaps = [], best = null;
+    r.openings.filter(function (o) { return o.id !== op.id && o.wall === wall; }).map(function (o) { return [o.offset, o.offset + o.width]; })
+      .sort(function (a, b) { return a[0] - b[0]; }).forEach(function (sp) { if (sp[0] > cur) gaps.push([cur, sp[0]]); cur = Math.max(cur, sp[1]); });
+    if (L > cur) gaps.push([cur, L]);
+    gaps.forEach(function (g) {
+      if (g[1] - g[0] < op.width - 0.01) return;
+      var v = clamp(offset, g[0], g[1] - op.width), d = Math.abs(v - offset);
+      if (!best || d < best.d) best = { v: v, d: d };
+    });
+    return best ? Math.round(best.v * 10) / 10 : null;
+  }
+  function nudgeOp(op, step) {
+    var v = fitOffset(room(), op, op.wall, op.offset + step);
+    if (v == null || v === op.offset) return;
+    checkpoint('opnudge' + op.id); op.offset = v; clearCands(); changed({ ops: true });
+  }
+  /* 끄는 동안의 가벼운 갱신 */
+  function live(roomChanged) {
+    var r = room();
+    info = P.inspect(r, r.items); marks = info.marks;
+    if (roomChanged) {
+      S.setRoom(r);
+      setVal('room-w', disp(r.w)); setVal('room-d', disp(r.d));
+      $('room-read').textContent = (r.w / 100).toFixed(2) + ' × ' + (r.d / 100).toFixed(2) + ' m, ' + areaText(r);
+    }
+    S.setItems(r.items, marks, sel, selOp); renderSelbar();
+  }
+  function minOf(arr, def) { return arr.length ? Math.min.apply(null, arr) : def; }
+  function maxOf(arr, def) { return arr.length ? Math.max.apply(null, arr) : def; }
+  var sceneCb = {
+    clear: function () { pick(null); },
+    down: function (t, m0) {
+      var r = room(), h = t.h;
+      drag = null;
+      if (t.type === 'item') {
+        pick(t.id, true);
+        var it = item(t.id);
+        if (!it || it.locked || it.placed === false || !m0.p) return false;
+        drag = { off: { x: m0.p.x - it.x, z: m0.p.z - it.z } };
+      } else if (t.type === 'op') {
+        pickOp(t.id);
+        var o = opening(t.id);
+        if (!o || m0.along == null) return false;
+        drag = { grab: m0.along - o.offset };
+      } else if (h.kind === 'wall') {
+        if (!m0.w) return false;
+        var fps = r.items.filter(function (i) { return i.placed !== false; }).map(P.itemFp);
+        var ns = r.openings.filter(function (o) { return o.wall === 'N' || o.wall === 'S'; }), we = r.openings.filter(function (o) { return o.wall === 'W' || o.wall === 'E'; });
+        drag = { w0: r.w, d0: r.d, pos: r.items.map(function (i) { return [i.x, i.z]; }), offs: r.openings.map(function (o) { return o.offset; }),
+          minX: minOf(fps.map(function (f) { return f.x0; }), r.w), maxX: maxOf(fps.map(function (f) { return f.x1; }), 0),
+          minZ: minOf(fps.map(function (f) { return f.z0; }), r.d), maxZ: maxOf(fps.map(function (f) { return f.z1; }), 0),
+          nsMin: minOf(ns.map(function (o) { return o.offset; }), r.w), nsMax: maxOf(ns.map(function (o) { return o.offset + o.width; }), 0),
+          weMin: minOf(we.map(function (o) { return o.offset; }), r.d), weMax: maxOf(we.map(function (o) { return o.offset + o.width; }), 0) };
+      } else if (h.kind === 'size') {
+        var it2 = item(h.id);
+        if (!it2 || !m0.p) return false;
+        var size = it2[h.axis], ax = it2.x - h.n.x * size / 2, az = it2.z - h.n.z * size / 2;
+        drag = { ax: ax, az: az, grab: (m0.p.x - ax) * h.n.x + (m0.p.z - az) * h.n.z - size };
+      } else if (h.kind === 'height') {
+        var it3 = item(h.id);
+        if (!it3 || m0.y == null) return false;
+        drag = { grab: m0.y - it3.h };
+      } else if (h.kind === 'opsize') {
+        var o2 = opening(h.id);
+        if (!o2 || m0.along == null) return false;
+        var lo = 0, hi = P.wallLen(r, o2.wall);
+        r.openings.forEach(function (q) {
+          if (q.id === o2.id || q.wall !== o2.wall) return;
+          if (q.offset + q.width <= o2.offset + 0.01) lo = Math.max(lo, q.offset + q.width);
+          if (q.offset >= o2.offset + o2.width - 0.01) hi = Math.min(hi, q.offset);
+        });
+        drag = { lo: lo, hi: hi, a: o2.offset, b: o2.offset + o2.width, grab: m0.along - (h.side === 'a' ? o2.offset : o2.offset + o2.width) };
+      }
+      return !!drag;
+    },
+    move: function (t, m0, m) {
+      var r = room(), h = t.h, roomChanged = false;
+      if (!drag) return;
+      if (!dragging) { checkpoint(); dragging = true; }
+      if (t.type === 'item') {
+        var it = item(t.id);
+        if (!it || !m.p) return;
+        var p = P.snap(r, r.items, it, m.p.x - drag.off.x, m.p.z - drag.off.z, 8); it.x = p.x; it.z = p.z;
+      } else if (t.type === 'op') {
+        var o = opening(t.id), target = null;
+        if (!o) return;
+        if (m.surface && m.surface.wall !== o.wall) {
+          var moved = fitOffset(r, o, m.surface.wall, Math.round(m.surface.t - o.width / 2));
+          if (moved != null) { o.wall = m.surface.wall; t.wall = o.wall; drag.grab = o.width / 2; target = moved; }
+        }
+        if (target == null) { if (m.along == null) return; target = fitOffset(r, o, o.wall, Math.round(m.along - drag.grab)); }
+        if (target == null) return;
+        o.offset = target; roomChanged = true;
+      } else if (h.kind === 'size') {
+        var it2 = item(h.id);
+        if (!it2 || !m.p) return;
+        var s = clamp(Math.round((m.p.x - drag.ax) * h.n.x + (m.p.z - drag.az) * h.n.z - drag.grab), 10, 600);
+        /* 움직이는 면을 벽이나 이웃 가구 면에 붙인다 */
+        var ex = Math.abs(h.n.x) > 0.5, base = ex ? drag.ax : drag.az, sign = ex ? h.n.x : h.n.z, edge = base + sign * s;
+        var fp = P.itemFp(it2), lo = ex ? fp.z0 : fp.x0, hi = ex ? fp.z1 : fp.x1, cands = [0, ex ? r.w : r.d], best = null;
+        r.items.forEach(function (q) {
+          if (q.id === it2.id || q.placed === false) return;
+          var f = P.itemFp(q);
+          if (Math.min(hi, ex ? f.z1 : f.x1) - Math.max(lo, ex ? f.z0 : f.x0) > 0.5) cands.push(ex ? f.x0 : f.z0, ex ? f.x1 : f.z1);
+        });
+        cands.forEach(function (c) { if (Math.abs(c - edge) <= 6 && (best == null || Math.abs(c - edge) < Math.abs(best - edge))) best = c; });
+        if (best != null && (best - base) * sign >= 10) s = Math.min(600, Math.round((best - base) * sign * 10) / 10);
+        it2[h.axis] = s;
+        if (ex) it2.x = Math.round((drag.ax + h.n.x * s / 2) * 10) / 10; else it2.z = Math.round((drag.az + h.n.z * s / 2) * 10) / 10;
+      } else if (h.kind === 'height') {
+        var it3 = item(h.id);
+        if (!it3 || m.y == null) return;
+        it3.h = clamp(Math.round(m.y - drag.grab), 5, 300);
+      } else if (h.kind === 'opsize') {
+        var o2 = opening(h.id);
+        if (!o2 || m.along == null) return;
+        var v = Math.round(m.along - drag.grab);
+        if (h.side === 'b') o2.width = clamp(v, drag.a + 30, Math.max(drag.a + 30, drag.hi)) - drag.a;
+        else { var na = clamp(v, drag.lo, drag.b - 30); o2.offset = na; o2.width = drag.b - na; }
+        roomChanged = true;
+      } else if (h.kind === 'wall') {
+        if (!m.w) return;
+        var dx = Math.round(m.w.x - m0.w.x), dz = Math.round(m.w.z - m0.w.z), D;
+        if (h.wall === 'E') r.w = clamp(drag.w0 + dx, Math.max(100, drag.maxX, drag.nsMax), 2000);
+        else if (h.wall === 'S') r.d = clamp(drag.d0 + dz, Math.max(100, drag.maxZ, drag.weMax), 2000);
+        else if (h.wall === 'W') {
+          D = clamp(-dx, Math.max(100 - drag.w0, -drag.minX, -drag.nsMin), 2000 - drag.w0);
+          r.w = drag.w0 + D;
+          r.items.forEach(function (i, k) { i.x = drag.pos[k][0] + D; });
+          r.openings.forEach(function (o, k) { if (o.wall === 'N' || o.wall === 'S') o.offset = drag.offs[k] + D; });
+          S.setShift(-D, 0);
+        } else {
+          D = clamp(-dz, Math.max(100 - drag.d0, -drag.minZ, -drag.weMin), 2000 - drag.d0);
+          r.d = drag.d0 + D;
+          r.items.forEach(function (i, k) { i.z = drag.pos[k][1] + D; });
+          r.openings.forEach(function (o, k) { if (o.wall === 'W' || o.wall === 'E') o.offset = drag.offs[k] + D; });
+          S.setShift(0, -D);
+        }
+        roomChanged = true;
+      }
+      live(roomChanged);
+    },
+    up: function (t, moved) {
+      var h = t.h, did = dragging;
+      if (h && h.kind === 'wall') S.commitShift();
+      dragging = false; drag = null;
+      if (!moved || !did) return;
+      if (t.type === 'item') { candIdx = -1; changed({}); return; }
+      clearCands();
+      changed(t.type === 'op' || h.kind === 'opsize' ? { ops: true } : h.kind === 'wall' ? { all: true } : { items: true });
+    }
+  };
 
   /* ---------- 점검 ---------- */
   function renderChecks() {
@@ -1988,7 +2364,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
   function setView(v) {
     view = v; if (S.ok) S.setView(v);
     $('view-3d').setAttribute('aria-pressed', v === '3d'); $('view-plan').setAttribute('aria-pressed', v === 'plan');
-    $('hint').textContent = v === 'plan' ? '가구를 끌면 옮겨지고, 빈 곳을 끌면 도면이 움직입니다. 바닥 눈금 한 칸은 50cm입니다.' : '가구를 끌면 옮겨지고, 빈 곳을 끌면 방이 돌아갑니다. 바닥 눈금 한 칸은 50cm입니다.';
+    $('hint').textContent = (v === 'plan' ? '빈 곳을 끌면 도면이 움직입니다. ' : '빈 곳을 끌면 방이 돌아갑니다. ') + '가구와 문, 창은 끌어서 옮기고, 고르면 나오는 노란 손잡이로 크기를 바꿉니다. 벽 바깥 손잡이는 방 크기를 바꿉니다.';
   }
   function bind() {
     $('tabs').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; if (b.dataset.add) addRoom(); else switchRoom(b.dataset.id); });
@@ -2006,10 +2382,11 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     $('add-door').addEventListener('click', function () { addOpening('door'); });
     $('add-window').addEventListener('click', function () { addOpening('window'); });
     $('ops').addEventListener('click', function (e) {
-      var b = e.target.closest('[data-act]'); if (!b) return;
-      var id = b.closest('.op').dataset.id, r = room(); checkpoint();
-      r.openings = r.openings.filter(function (o) { return o.id !== id; }); clearCands(); changed({ ops: true });
+      var row = e.target.closest('.op'); if (!row) return;
+      if (e.target.closest('[data-act]')) { delOp(row.dataset.id); return; }
+      if (!e.target.closest('input, select')) pickOp(row.dataset.id);
     });
+    $('ops').addEventListener('focusin', function (e) { var row = e.target.closest('.op'); if (row && selOp !== row.dataset.id) pickOp(row.dataset.id); });
     $('ops').addEventListener('input', function (e) {
       var t = e.target, f = t.dataset.f, row = t.closest('.op'); if (!row || t.tagName !== 'INPUT') return;
       var o = opening(row.dataset.id), v = parse(t.value), lim = o && opLimits(o, f);
@@ -2066,7 +2443,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
     $('sel-rot').addEventListener('click', function () { if (sel) rotItem(sel); });
     $('sel-lock').addEventListener('click', function () { if (sel) lockItem(sel); });
     $('sel-dup').addEventListener('click', function () { if (sel) dupItem(sel); });
-    $('sel-del').addEventListener('click', function () { if (sel) delItem(sel); });
+    $('sel-del').addEventListener('click', function () { if (selOp) delOp(selOp); else if (sel) delItem(sel); });
     $('shot-open').addEventListener('click', function () {
       if (!S.ok) { toast('이 기기에서는 3D 화면을 열 수 없어 이미지를 만들 수 없습니다.'); return; }
       var dlg = $('shot'); if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
@@ -2083,7 +2460,15 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
       var t = e.target;
       if ($('shot').open || (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA'))) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); undo(); return; }
-      var it = sel ? item(sel) : null; if (!it || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      var op = selOp ? opening(selOp) : null;
+      if (op) {
+        if (e.key === 'Delete') delOp(op.id);
+        else if (e.key === 'Escape') pick(null);
+        else if (e.key.indexOf('Arrow') === 0) { e.preventDefault(); nudgeOp(op, (e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1) * (e.shiftKey ? 10 : 1)); }
+        return;
+      }
+      var it = sel ? item(sel) : null; if (!it) return;
       if (e.key === 'r' || e.key === 'R' || e.key === 'ㄱ') rotItem(sel);
       else if (e.key === 'Delete') delItem(sel);
       else if (e.key === 'Escape') pick(null);
@@ -2100,17 +2485,7 @@ dialog.shot::backdrop{background:rgb(10 14 18/.6)}
   function start(data) {
     state = (data && data.rooms ? normState(data) : null) || loadLocal() || sample();
     S.fmt = function (cm, whole) { return state.unit === 'mm' ? Math.round(cm * 10) + 'mm' : (whole ? Math.round(cm) : Math.round(cm * 10) / 10) + 'cm'; };
-    if (S.init) S.init($('view'), $('vp'), {
-      select: function (id) { pick(id, true); },
-      item: function (id) { return item(id); },
-      drag: function (id, x, z) {
-        var it = item(id); if (!it) return;
-        if (!dragging) { checkpoint(); dragging = true; }
-        var p = P.snap(room(), room().items, it, x, z, 8); it.x = p.x; it.z = p.z;
-        info = P.inspect(room(), room().items); marks = info.marks; S.setItems(room().items, marks, sel);
-      },
-      dragEnd: function () { dragging = false; candIdx = -1; changed({}); }
-    });
+    if (S.init) S.init($('view'), $('vp'), sceneCb);
     renderKinds(); bind(); setView('3d'); refresh({ all: true });
     if (S.ok) { S.fit(room().items); nudgeFonts(); }
     cloud();
