@@ -1,6 +1,6 @@
 /* 우리 집 가구 배치: 인터넷이 없어도 열리도록 앱 파일을 기기에 담아 둔다.
    화면 파일은 인터넷이 되면 늘 새로 받아 오므로, 고친 내용이 올라가면 다음에 열 때 바로 바뀐다. */
-var VERSION = 'room-planner-202612151932';
+var VERSION = 'room-planner-202612152046';
 var SHELL = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js', './vendor/OrbitControls.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png', './icons/favicon-32.png'];
 
